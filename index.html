@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quiet Sands</title>
+<meta name="claude:search" content="Wormsong: Exiles of the Dune Sea is a top-down desert survival stealth game. Gather glowing ember salt and carry it home while a giant sandworm hunts by vibration. Walk softly, rest on rock, and drop thumpers as decoys.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700&family=Karla:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:#2b1b2e;color:#f6dfb3;font:16px Karla,sans-serif;display:flex;flex-direction:column;overflow:hidden;user-select:none;-webkit-user-select:none}
+header{display:flex;justify-content:space-between;padding:8px 12px;gap:8px;font-weight:700}
+#noise{height:8px;background:#4a2f45}
+#bar{height:100%;width:0;background:#5fe0d0}
+main{flex:1;position:relative;min-height:0}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#card{position:absolute;inset:0;margin:auto;width:min(90%,360px);height:max-content;max-height:100%;overflow:auto;background:#2b1b2e;padding:22px;border:2px solid #e8a04c}
+h1{font:700 2.4rem Fraunces,serif;color:#e8a04c}
+p{margin:10px 0;line-height:1.5}
+button{font:700 1rem Karla,sans-serif;background:#e8a04c;color:#2b1b2e;border:0;padding:12px 18px;cursor:pointer}
+button:focus-visible{outline:3px solid #5fe0d0}
+footer{padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:.85rem}
+</style>
+</head>
+<body>
+<header><span id="salt"></span><span id="water"></span><span id="day"></span></header>
+<div id="noise" aria-label="Noise level"><div id="bar"></div></div>
+<main>
+<canvas id="c"></canvas>
+<div id="card">
+<h1>Wormsong</h1><p>Exiles of the Dune Sea</p>
+<p id="msg">Gather the glowing ember salt and bring it back to your camp. The great worm hears your steps.</p>
+<p>Drag a little to creep, drag far to run. On keys, use arrows or WASD, hold Shift to creep, and press Space for a thumper.</p>
+<p>Rock is safe. To throw a thumper, press the thumper button, then tap the sand.</p>
+<button id="go">Start the crossing</button>
+</div>
+</main>
+<footer><span>Keep the noise bar low</span><button id="mute">Sound on</button><button id="th"></button></footer>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),$=i=>document.getElementById(i);
+const W=900,H=1200,home={x:450,y:1100};
+let aim=false,p,worm,rocks,salts,thumps,day=1,carried,banked,goal,water,charges,noise,run=false,t=0,drag=null,keys={},trail=[],best=0;
+try{best=+localStorage.getItem('qs-best')||0}catch(e){}
+const rnd=(a,b)=>a+Math.random()*(b-a),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function setup(){
+  p={x:home.x,y:home.y};worm={x:100,y:100,tx:450,ty:300,a:0};trail=[];
+  rocks=[{x:home.x,y:home.y,r:75}];
+  for(let i=0;i<9;i++)rocks.push({x:rnd(70,830),y:rnd(150,930),r:rnd(32,62)});
+  salts=[];for(let i=0;i<7+day;i++)salts.push({x:rnd(50,850),y:rnd(60,800)});
+  thumps=[];aim=false;carried=banked=noise=0;goal=4+day;water=100;charges=3;hud();
+}
+function hud(){
+  $('salt').textContent=`Salt ${banked}/${goal}, carrying ${carried}`;
+  $('water').textContent=`Water ${Math.ceil(water)}`;
+  $('day').textContent=`Day ${day}`;
+  $('th').textContent=aim?'Now tap the sand':`Throw thumper (${charges})`;
+}
+let bits=[],tracks=[],shake=0,walk=0,face=-1.57,dead=0,ac,hum,vol,beat=0;
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function burst(a,n,f,v){for(let i=0;i<n;i++){const q=rnd(0,6.28),u=rnd(.2,1)*v;bits.push({x:a.x,y:a.y,vx:Math.cos(q)*u,vy:Math.sin(q)*u,l:rnd(.3,1),s:rnd(2,6),f})}}
+let out,buf,muted=false,roared=0;
+function env(src,g,len,delay,to){const a=ac.createGain(),n=ac.currentTime+delay;a.gain.setValueAtTime(.001,n);a.gain.linearRampToValueAtTime(g,n+.015);a.gain.exponentialRampToValueAtTime(.001,n+len);src.connect(a).connect(to||out);src.start(n);src.stop(n+len+.05)}
+function tone(f,len,type='sine',g=.15,end=f,delay=0){if(!ac)return;const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,ac.currentTime+delay);o.frequency.exponentialRampToValueAtTime(end,ac.currentTime+delay+len);env(o,g,len,delay)}
+function hiss(freq,len,g,delay=0){if(!ac)return;const n=ac.createBufferSource(),f=ac.createBiquadFilter();n.buffer=buf;f.type='bandpass';f.frequency.value=freq;f.connect(out);env(n,g,len,delay,f);}
+function sound(){try{if(!ac){ac=new AudioContext();if(navigator.audioSession)navigator.audioSession.type='playback';
+ out=ac.createGain();out.gain.value=muted?0:1;out.connect(ac.destination);
+ buf=ac.createBuffer(1,ac.sampleRate*3,ac.sampleRate);const d=buf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const wind=ac.createBufferSource(),wf=ac.createBiquadFilter(),wg=ac.createGain(),lfo=ac.createOscillator(),depth=ac.createGain();wind.buffer=buf;wind.loop=true;wf.type='bandpass';wf.frequency.value=500;wf.Q.value=1.5;wg.gain.value=.07;lfo.frequency.value=.12;depth.gain.value=250;lfo.connect(depth).connect(wf.frequency);wind.connect(wf).connect(wg).connect(out);wind.start();lfo.start();
+ hum=ac.createOscillator();vol=ac.createGain();hum.type='sawtooth';hum.frequency.value=68;vol.gain.value=0;const lp=ac.createBiquadFilter();lp.frequency.value=450;hum.connect(lp).connect(vol).connect(out);hum.start()}ac.resume()}catch(e){$('mute').textContent='Sound unavailable'}}
+addEventListener('pointerup',()=>{if(ac&&ac.state!=='running')ac.resume()});
+function roar(){tone(190,1.1,'sawtooth',.3,55);tone(143,1.1,'square',.15,48);hiss(350,1,.6)}
+function chime(a){a.forEach((f,i)=>tone(f,.4,'triangle',.22,f,i*.11))}
+function effects(dt){bits.forEach(q=>{q.x+=q.vx*dt;q.y+=q.vy*dt;q.vx*=.95;q.vy*=.95;q.l-=dt});bits=bits.filter(q=>q.l>0);
+ tracks.forEach(q=>q.l-=dt);tracks=tracks.filter(q=>q.l>0);if(dead)dead+=dt;
+ const near=run?Math.max(0,1-dist(p,worm)/450):0;shake=Math.max(shake*.9,near*near*7);if(vol)vol.gain.value=near*.5;
+ if(run){if(near>.55&&noise>.4&&t-roared>4){roared=t;roar()}
+  beat-=dt;if(beat<0&&(near>.4||water<30)){beat=1-near*.6;tone(110,.14,'sine',.4,60);tone(100,.14,'sine',.3,55,.17)}
+  if(Math.random()<.6)burst(worm,1,'#e6b276',90);thumps.forEach(h=>{if(Math.floor(h.life*2)!==Math.floor((h.life+dt)*2)){tone(160,.22,'sine',.55,60);hiss(900,.08,.3)}})}}
+function drop(at){if(run&&charges){charges--;const q=at||{x:p.x,y:p.y};thumps.push({x:q.x,y:q.y,life:8});burst(q,30,'#f0c98c',180);hiss(1200,.25,.5);tone(220,.2,'square',.15,80);hud()}}
+function end(won){
+  run=false;drag=null;
+  if(won){best=Math.max(best,day);try{localStorage.setItem('qs-best',best)}catch(e){}day++}
+  $('msg').textContent=won?`The caravan drinks tonight. Day ${day} brings a faster worm.`:(water<=0?'Your water ran out.':'The worm took you.')+` Best day survived: ${best}.`;
+  $('go').textContent=won?'Cross again':'Try again';
+  if(!won)day=1;
+  if(won){chime([523,659,784,1047,1319])}else{dead=.01;shake=20;burst(p,90,'#f0c98c',420);roar();hiss(200,1.2,.9);chime([330,262,196])}
+  setTimeout(()=>$('card').hidden=false,won?300:1100);
+}
+function step(dt){
+  let dx=(keys.ArrowRight||keys.d?1:0)-(keys.ArrowLeft||keys.a?1:0),dy=(keys.ArrowDown||keys.s?1:0)-(keys.ArrowUp||keys.w?1:0),m=0;
+  if(dx||dy){m=keys.Shift?.4:1}
+  else if(drag){dx=drag.x-drag.sx;dy=drag.y-drag.sy;m=Math.min(1,Math.hypot(dx,dy)/110);if(m<.1)m=0}
+  const l=Math.hypot(dx,dy)||1;
+  p.x=Math.max(12,Math.min(W-12,p.x+dx/l*m*170*dt));
+  p.y=Math.max(12,Math.min(H-12,p.y+dy/l*m*170*dt));
+  if(m){const o=Math.floor(walk/3.14);walk+=m*dt*14;face=Math.atan2(dy,dx);if(Math.floor(walk/3.14)!==o){tracks.push({x:p.x,y:p.y,l:6});if(m>.6){burst(p,6,'#f0c98c',70);hiss(1600+Math.random()*700,.12,.28)}}}
+  const safe=rocks.some(r=>dist(p,r)<r.r);
+  const target=safe?0:m>.6?m:m*.3;
+  noise+=(target-noise)*Math.min(1,dt*2.5);
+  water-=dt*(.3+m*.25);
+  salts=salts.filter(s=>{if(dist(s,p)<24){carried++;burst(s,18,'#bffff4',160);chime([880,1320]);return false}return true});
+  if(dist(p,home)<75&&carried){chime([523,659,784]);banked+=carried;carried=0;water=Math.min(100,water+40)}
+  thumps.forEach(h=>h.life-=dt);thumps=thumps.filter(h=>h.life>0);
+  let goalPt=null,speed=55+day*8;
+  if(thumps.length){goalPt=thumps[thumps.length-1];speed+=50}
+  else if(noise>.25){goalPt=p;speed+=noise*85}
+  if(goalPt){worm.tx=goalPt.x;worm.ty=goalPt.y}
+  else if(Math.hypot(worm.tx-worm.x,worm.ty-worm.y)<30){worm.tx=rnd(50,850);worm.ty=rnd(50,900)}
+  let d=Math.atan2(worm.ty-worm.y,worm.tx-worm.x)-worm.a;
+  worm.a+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,dt*3);
+  worm.x+=Math.cos(worm.a)*speed*dt;worm.y+=Math.sin(worm.a)*speed*dt;
+  trail.unshift({x:worm.x,y:worm.y});trail.length=Math.min(trail.length,70);
+  hud();
+  if(banked>=goal)end(true);
+  else if(water<=0||(!safe&&dist(p,worm)<28))end(false);
+}
+function circle(a,r,f){x.fillStyle=f;x.beginPath();x.arc(a.x,a.y,r,0,7);x.fill()}
+function ball(a,r,hi,lo){const g=x.createRadialGradient(a.x-r*.4,a.y-r*.4,r*.1,a.x,a.y,r);g.addColorStop(0,hi);g.addColorStop(1,lo);circle(a,r,g)}
+const land=document.createElement('canvas');land.width=450;land.height=600;
+(function(){const g=land.getContext('2d'),im=g.createImageData(450,600),hgt=(u,v)=>{const q=v*.055+Math.sin(u*.018)*2.4+Math.sin(u*.007+v*.011)*3;return Math.pow(1-Math.abs(Math.sin(q/2)),2)*9+Math.sin(u*.02+v*.013)*5};
+for(let v=0;v<600;v++)for(let u=0;u<450;u++){const h=hgt(u,v),l=Math.max(-1,Math.min(1,(h-hgt(u-2,v-2))*.35)),n=Math.random()*14-7+Math.sin(v*1.3+h*2)*3,i=(v*450+u)*4;
+im.data[i]=196+l*52+n;im.data[i+1]=128+l*46+n;im.data[i+2]=72+l*32+n;im.data[i+3]=255}g.putImageData(im,0,0)})();
+function rock(r){const path=(dx,dy,k)=>{x.beginPath();for(let i=0;i<14;i++){const a=i/14*6.283,q=r.r*k*(1+Math.sin(i*7.3+r.x)*.12);x.lineTo(r.x+dx+Math.cos(a)*q,r.y+dy+Math.sin(a)*q)}x.closePath()};
+path(16,20,1.05);x.fillStyle='#3a1d2455';x.fill();
+const g=x.createLinearGradient(r.x-r.r,r.y-r.r,r.x+r.r,r.y+r.r);g.addColorStop(0,'#a5745c');g.addColorStop(1,'#37222a');path(0,0,1.05);x.fillStyle=g;x.fill();
+path(-5,-8,.62);x.fillStyle='#b98a6a55';x.fill();
+x.strokeStyle='#2b1b2e88';x.lineWidth=2;x.beginPath();x.moveTo(r.x-r.r*.5,r.y);x.lineTo(r.x,r.y+r.r*.15);x.lineTo(r.x+r.r*.3,r.y+r.r*.6);x.stroke()}
+function maw(a,r,ang,open){ball(a,r,'#c98a62','#4a1f1c');const m={x:a.x+Math.cos(ang)*r*.3,y:a.y+Math.sin(ang)*r*.3};ball(m,r*.7*open,'#1a0708','#7a2a22');
+x.fillStyle='#f3e3c0';for(let ring=0;ring<2;ring++)for(let i=0;i<14;i++){const q=i/14*6.283+ring*.2+t*(ring?-.6:.6),R=r*open*(.68-ring*.25);x.beginPath();
+x.moveTo(m.x+Math.cos(q-.13)*R,m.y+Math.sin(q-.13)*R);x.lineTo(m.x+Math.cos(q)*R*.62,m.y+Math.sin(q)*R*.62);x.lineTo(m.x+Math.cos(q+.13)*R,m.y+Math.sin(q+.13)*R);x.fill()}}
+function draw(){
+  const w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio||1;
+  if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=w*d;c.height=h*d}
+  x.setTransform(d,0,0,d,0,0);x.fillStyle='#2b1b2e';x.fillRect(0,0,w,h);
+  const s=Math.min(w/W,h/H);x.translate((w-W*s)/2,(h-H*s)/2);x.scale(s,s);x.beginPath();x.rect(0,0,W,H);x.clip();
+  if(!calm)x.translate(rnd(-1,1)*shake,rnd(-1,1)*shake);
+  x.drawImage(land,0,0,W,H);
+  tracks.forEach(q=>{x.globalAlpha=q.l/6;circle(q,5,'#7a4327')});x.globalAlpha=1;
+  rocks.forEach(rock);
+  x.fillStyle='#3a1d2455';x.beginPath();x.moveTo(450,1125);x.lineTo(525,1135);x.lineTo(450,1065);x.fill();
+  [['#f6dfb3',420],['#b9935f',480]].forEach(([f,a])=>{x.fillStyle=f;x.beginPath();x.moveTo(a,1125);x.lineTo(450,1065);x.lineTo(450,1125);x.fill()});
+  salts.forEach(q=>{const g=x.createRadialGradient(q.x,q.y,2,q.x,q.y,28+Math.sin(t*4+q.x)*5);g.addColorStop(0,'#bffff4');g.addColorStop(1,'#5fe0d000');circle(q,34,g);
+   for(const [a,b,z] of [[0,0,11],[9,4,7],[-8,5,6]]){x.fillStyle='#dffff9';x.beginPath();x.moveTo(q.x+a,q.y+b-z);x.lineTo(q.x+a+z*.55,q.y+b);x.lineTo(q.x+a,q.y+b+z*.5);x.lineTo(q.x+a-z*.55,q.y+b);x.fill()}});
+  thumps.forEach(q=>{x.strokeStyle='#fff0c8';x.lineWidth=3;for(let i=0;i<3;i++){const r=(t*90+i*30)%90;x.globalAlpha=1-r/90;x.beginPath();x.arc(q.x,q.y,r,0,7);x.stroke()}x.globalAlpha=1;ball(q,11+Math.abs(Math.sin(t*9))*4,'#ffd089','#4a2a20')});
+  for(let i=trail.length-1;i>3;i-=4){const q=trail[i],r=34-i*.33;circle({x:q.x+10,y:q.y+14},r,'#3a1d2444');ball(q,r,'#d39a6c','#4f271f');x.strokeStyle='#3b1a1666';x.lineWidth=3;x.beginPath();x.arc(q.x,q.y,r*.65,0,7);x.stroke()}
+  maw(worm,38,worm.a,.75+Math.sin(t*5)*.1+noise*.25);
+  if(!dead){const sw=Math.sin(walk)*5;circle({x:p.x+6,y:p.y+9},14,'#3a1d2466');
+   x.save();x.translate(p.x,p.y);x.rotate(face);circle({x:sw,y:-7},5,'#241318');circle({x:-sw,y:7},5,'#241318');
+   x.fillStyle='#4b5a63';x.beginPath();x.moveTo(8,-11);x.lineTo(-20-sw,0);x.lineTo(8,11);x.fill();ball({x:0,y:0},12,'#8b9aa0','#2d363d');ball({x:4,y:0},7,'#e8d2a8','#7b6248');circle({x:8,y:0},2.5,'#5fe0d0');x.restore()}
+  else maw(p,95*Math.min(1,dead*2),t,1);
+  bits.forEach(q=>{x.globalAlpha=Math.min(1,q.l*2);circle(q,q.s,q.f)});x.globalAlpha=1;
+  const v=x.createRadialGradient(p.x,p.y,180,p.x,p.y,900);v.addColorStop(0,'#0000');v.addColorStop(1,water<30?'#5a0d10cc':'#2b1b2e99');x.fillStyle=v;x.fillRect(-20,-20,W+40,H+40);
+  if(drag){x.setTransform(d,0,0,d,0,0);const b=c.getBoundingClientRect(),o={x:drag.sx-b.left,y:drag.sy-b.top},dx=drag.x-drag.sx,dy=drag.y-drag.sy,k=Math.min(1,66/(Math.hypot(dx,dy)||1));
+   circle(o,66,'#2b1b2e55');circle({x:o.x+dx*k,y:o.y+dy*k},18,Math.hypot(dx,dy)>66?'#ff6b4acc':'#f6dfb3cc')}
+  $('bar').style.width=noise*100+'%';$('bar').style.background=noise>.6?'#ff6b4a':'#5fe0d0';
+}
+let last=0;
+function loop(n){const dt=Math.min(.05,(n-last)/1000);last=n;t+=dt;effects(dt);if(run)step(dt);draw();requestAnimationFrame(loop)}
+$('go').onclick=()=>{sound();setup();bits=[];tracks=[];dead=0;run=true;keys={};$('card').hidden=true;$('go').blur()};
+$('mute').onclick=e=>{muted=!muted;sound();if(!muted)chime([523,784]);if(out)out.gain.value=muted?0:1;e.target.textContent=muted?'Sound off':'Sound on';e.target.blur()};
+$('th').onclick=e=>{aim=run&&charges>0&&!aim;hud();e.target.blur()};
+c.onpointerdown=e=>{if(!drag){drag={id:e.pointerId,at:performance.now(),sx:e.clientX,sy:e.clientY,x:e.clientX,y:e.clientY};c.setPointerCapture(e.pointerId)}};
+c.onpointermove=e=>{if(drag&&e.pointerId===drag.id){drag.x=e.clientX;drag.y=e.clientY}};
+c.onpointercancel=e=>{if(drag&&e.pointerId===drag.id)drag=null};
+c.onpointerup=e=>{if(!drag||e.pointerId!==drag.id)return;if(aim&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<10){const b=c.getBoundingClientRect(),z=Math.min(b.width/W,b.height/H),q={x:(e.clientX-b.left-(b.width-W*z)/2)/z,y:(e.clientY-b.top-(b.height-H*z)/2)/z};if(q.x>0&&q.x<W&&q.y>0&&q.y<H){aim=false;drop(q);hud()}}drag=null};
+const k=e=>e.key.length===1?e.key.toLowerCase():e.key;
+onkeydown=e=>{if(run&&(e.key.startsWith('Arrow')||e.key===' '))e.preventDefault();keys[k(e)]=true;if(e.key===' '&&!e.repeat)drop()};
+onkeyup=e=>keys[k(e)]=false;
+onblur=()=>{keys={};drag=null};
+setup();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
